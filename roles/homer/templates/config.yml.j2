@@ -93,3 +93,10 @@ services:
 {% for item in dashboard_apps if item.category == "servarr" %}
       - {{ item }}
 {% endfor %}
+
+  - name: "Games"
+    icon: "fas fa-gamepad"
+    items:
+{% for item in dashboard_apps if item.category == "games" %}
+      - {{ item }}
+{% endfor %}

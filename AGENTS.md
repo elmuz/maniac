@@ -107,6 +107,10 @@ Caveats of the variable form:
 - No `upstream {}` features (keepalive pool, `backup`, balancing) — fine for single containers.
 - `proxy_intercept_errors on` (from `roles/swag/files/errors.conf`) replaces the 502 with the
   themed `5xx` page; add `proxy_intercept_errors off;` in locations that must return JSON.
+- A Homer "Ping" card fetches the service URL from the dashboard origin, so a service that
+  sends no CORS headers itself must have `add_header Access-Control-Allow-Origin "*" always;`
+  in its vhost (and answer `OPTIONS` with 204). Without it the card shows "offline" even
+  though the service answers 200; the browser console reports the CORS failure.
 
 ---
 
@@ -285,6 +289,12 @@ Each role follows a consistent structure:
 | `miniflux` | Miniflux | RSS reader |
 | `cypht` | Cypht | Webmail |
 | `dawarich` | Dawarich | Location history |
+
+### Games
+
+| Role | Container | Purpose |
+|------|-----------|---------|
+| `freecell` | FreeCell | Browser solitaire card game |
 
 ---
 

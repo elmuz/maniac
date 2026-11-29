@@ -1,0 +1,114 @@
+---
+- name: Create docker network
+  ansible.builtin.include_tasks:
+    file: network.yml
+
+# https://github.com/elmuz/freecell
+# The engine keeps no game: every request carries the deal and the actions
+# played on it, so the container is stateless and replicas are interchangeable.
+# The one opt-in exception is the SQLite "house records" file: when
+# freecell_records_enabled is true, FREECELL_DB points at a file on the bind
+# mount below and finished games are remembered. The container is started as
+# the host operator (freecell_user), so the SQLite files belong to the same
+# user who runs the playbook.
+- name: Create the persisted records directory
+  ansible.builtin.file:
+    path: "{{ freecell_data_host_dir }}"
+    state: directory
+    owner: "{{ freecell_uid }}"
+    group: "{{ freecell_gid }}"
+    mode: "0750"
+  # /srv is root-owned and the previous container ran as UID 10001, so both
+  # creating the directory and re-owning its files need root. The play is
+  # become: true; this role opts out so Docker uses the login user's socket.
+  become: true
+  when: freecell_records_enabled | bool
+
+# A previous revision ran the container as the image's built-in UID 10001, so
+# an existing DB and its -wal/-shm siblings may still belong to it. Ownership
+# only: the file modes SQLite chose are left alone.
+- name: Align ownership of pre-existing records with the operator
+  ansible.builtin.file:
+    path: "{{ freecell_data_host_dir }}"
+    state: directory
+    recurse: true
+    owner: "{{ freecell_uid }}"
+    group: "{{ freecell_gid }}"
+  become: true
+  when: freecell_records_enabled | bool
+
+- name: Build the volume list
+  ansible.builtin.set_fact:
+    freecell_volumes: >-
+      {{
+        [freecell_data_host_dir ~ ':' ~ freecell_container_data_dir]
+        if freecell_records_enabled | bool else []
+      }}
+
+- name: Make sure that FreeCell container is created and running
+  community.docker.docker_container:
+    name: "{{ freecell_container_name }}"
+    image: "{{ freecell_image }}"
+    pull: true
+    networks:
+      - name: "{{ freecell_network_name }}"
+    exposed_ports:
+      - "{{ freecell_port }}"
+    state: started
+    read_only: true
+    user: "{{ freecell_user }}"
+    tmpfs:
+      - /tmp:size=16m
+    security_opts:
+      - no-new-privileges:true
+    restart_policy: unless-stopped
+    env:
+      # An empty FREECELL_DB means "records off" upstream, so the same
+      # environment works whether the database is enabled or not.
+      FREECELL_DB: "{{ freecell_db_path if freecell_records_enabled | bool else '' }}"
+      FREECELL_RATE_LIMIT: "240"
+      FREECELL_RESULT_RATE: "12"
+      # SWAG terminates TLS in another container: without these, uvicorn
+      # ignores X-Forwarded-Proto and the rate limiter buckets every player
+      # under the proxy's address.
+      FREECELL_TRUST_PROXY: "{{ freecell_trust_proxy }}"
+      FORWARDED_ALLOW_IPS: "{{ freecell_forwarded_allow_ips }}"
+    volumes: "{{ freecell_volumes }}"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request;
+          urllib.request.urlopen('http://127.0.0.1:{{ freecell_port }}/api/health', timeout=2)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      swag.uptime-kuma.enabled: "true"
+      swag.uptime-kuma.monitor.name: "{{ freecell_dashboard_name }}"
+      swag.uptime-kuma.monitor.url: "{{ freecell_dashboard_url }}"
+
+# The records file is the only state, and a live SQLite WAL database must not
+# be rsync'd: generic_backup.sh stops the listed container first, then copies
+# the whole service directory (`db`, `-wal` and `-shm` together).
+- name: Setup backup cron job
+  ansible.builtin.include_tasks: tasks/backup_service.yml
+  vars:
+    service_name: "{{ freecell_container_name }}"
+    cron_schedule: "0 5 * * *"
+    backup_cli_args:
+      source_paths: "{{ docker_dir }}/{{ freecell_container_name }}"
+      destination_path: "{{ mergerfs_root }}/docker-volumes-backup"
+      container_names_str: "{{ freecell_container_name }}"
+  when: freecell_records_enabled | bool
+
+- name: Install the SWAG config files
+  ansible.builtin.template:
+    src: "{{ freecell_container_name }}.subdomain.conf.j2"
+    dest: "{{ docker_dir }}/swag/nginx/proxy-confs/{{ freecell_container_name }}.subdomain.conf"
+    owner: "{{ guid }}"
+    group: "{{ guid }}"
+    mode: "0644"

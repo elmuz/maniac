@@ -1,0 +1,44 @@
+---
+freecell_container_name: freecell
+freecell_network_name: freecell_network
+freecell_subdomain: freecell
+freecell_dashboard_url: https://{{ freecell_subdomain }}.{{ site_url }}
+freecell_dashboard_name: FreeCell
+freecell_homer:
+  name: "{{ freecell_dashboard_name }}"
+  category: games
+
+# `latest` follows release tags; `edge` tracks main. Pin an exact version
+# (for example `1.0.0`) if the deployment should not move on its own.
+freecell_version: "latest"
+freecell_image: "ghcr.io/elmuz/freecell:{{ freecell_version }}"
+freecell_port: 8000
+
+# Server-side "house records" (opt-in upstream). The game itself stays
+# stateless: the deal and the moves travel with every request and the browser
+# keeps the session in sessionStorage. Enabling this only adds a SQLite file of
+# finished games (fewest moves / most games boards, plus what the house knows
+# about the deal on the table). No accounts, no passwords, no secrets.
+#
+# Consequences the role cannot hide:
+# - exactly one replica (SQLite must not be shared over a network volume),
+# - the file is the only state, so it is worth backing up; never `cp` a live
+#   WAL database -- use `sqlite3 ... ".backup ..."` (see docs/backup/backup-plan.md).
+freecell_records_enabled: true
+freecell_container_data_dir: /data
+freecell_data_host_dir: "{{ docker_dir }}/{{ freecell_container_name }}/data"
+freecell_db_path: "{{ freecell_container_data_dir }}/freecell.db"
+# The image ships a `freecell` user with UID/GID 10001, but the container is
+# started as the host operator instead so the SQLite file is owned by the same
+# user who runs the playbook (and can inspect/back it up without sudo). The app
+# writes nothing outside /data (`PYTHONDONTWRITEBYTECODE=1`, `read_only: true`),
+# so an arbitrary non-root UID works. `guid` is the numeric host UID (1000).
+freecell_uid: "{{ guid }}"
+freecell_gid: "{{ guid }}"
+freecell_user: "{{ freecell_uid }}:{{ freecell_gid }}"
+
+# Behind SWAG, which is another container on the shared network. uvicorn only
+# believes X-Forwarded-* from loopback unless told otherwise, and the rate
+# limiter would key every player on the proxy's IP.
+freecell_forwarded_allow_ips: "172.16.0.0/12"
+freecell_trust_proxy: "1"

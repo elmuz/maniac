@@ -1,0 +1,32 @@
+## Version 2024/07/16
+server {
+    {% include "roles/swag/templates/nginx/common.j2" %}
+
+    server_name {{ freecell_subdomain }}.*;
+
+    location / {
+        include /config/nginx/proxy.conf;
+        include /config/nginx/resolver.conf;
+
+        # The role sets FREECELL_TRUST_PROXY=1, so the app keys its rate
+        # limiter on X-Forwarded-For. SWAG's proxy.conf uses
+        # $proxy_add_x_forwarded_for, which appends to a client-supplied
+        # header; overwrite it so a caller cannot pick its own bucket.
+        proxy_set_header X-Forwarded-For $remote_addr;
+
+        # The Homer "Ping" card fetches this URL from the dashboard origin
+        # (https://{{ site_url }}). FreeCell sends no CORS headers itself, so
+        # the browser would otherwise mark the card "offline".
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "Cache-Control, Pragma" always;
+        if ($request_method = OPTIONS) {
+            return 204;
+        }
+
+        set $upstream_app {{ freecell_container_name }};
+        set $upstream_port {{ freecell_port }};
+        set $upstream_proto http;
+        proxy_pass $upstream_proto://$upstream_app:$upstream_port;
+    }
+}

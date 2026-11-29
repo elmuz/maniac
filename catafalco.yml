@@ -349,3 +349,13 @@
       tags:
         - cypht
         - containers
+
+    #
+    # Games
+    #
+    - role: freecell
+      become: false
+      tags:
+        - freecell
+        - games
+        - containers

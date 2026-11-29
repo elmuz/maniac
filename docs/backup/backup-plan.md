@@ -68,6 +68,7 @@ The result is a **daily per-service mirror** to a local staging directory, follo
 | `calibreweb` | `/srv/calibreweb` config + Calibre DB | daily 05:00 |
 | `deluge` | `/srv/deluge/{config,data}` | weekly Wed 05:00 |
 | `duplicati` | `/srv/duplicati/config` (backup jobs + credentials) | daily 05:00 |
+| `freecell` | `/srv/freecell/data/freecell.db` SQLite (opt-in house records) | daily 05:00 |
 | `handbrake` | `/srv/handbrake` config | monthly, 4th at 05:00 |
 | `healthchecks` | `/srv/healthchecks/config` SQLite | daily 04:00 |
 | `homer` | `/srv/homer` YAML | daily 05:00 |
