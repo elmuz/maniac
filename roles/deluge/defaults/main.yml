@@ -1,12 +1,23 @@
 ---
+# Deluge runs inside the gluetun gateway's network namespace: it has no network
+# of its own, cannot publish ports, and cannot leak when the tunnel drops.
+# SWAG and the servarr containers reach its web UI as gluetun:8112.
+# See docs/TODO.md "Torrent VPN gateway".
 deluge_container_name: deluge
-deluge_network_name: arr_network
 deluge_subdomain: deluge
 deluge_dashboard_url: https://{{ deluge_subdomain }}.{{ site_url }}
 deluge_dashboard_name: Deluge
 deluge_homer:
   name: "{{ deluge_dashboard_name }}"
   category: servarr
-# LAN subnet in CIDR notation, computed from the host's main IP (default route
-# interface). Can be overridden per host with the `lan_network` variable.
-deluge_lan_network: "{{ lan_network | default(ansible_facts['default_ipv4']['network'] ~ '/' ~ ansible_facts['default_ipv4']['prefix']) }}"
+
+deluge_image: lscr.io/linuxserver/deluge:latest
+deluge_config_dir: "{{ docker_dir }}/{{ deluge_container_name }}/config"
+deluge_downloads_dir: "{{ mergerfs_root }}/Downloads"
+
+# LinuxServer starts `deluged -c /config`, so the directory that holds
+# core.conf is mounted at /config. The store lives directly in deluge_config_dir.
+# The mergerFS Downloads pool is mounted at the container path Deluge is
+# configured with in core.conf (`download_location`). Change the mount target
+# only together with that setting.
+deluge_downloads_container_path: /home/nobody/Downloads

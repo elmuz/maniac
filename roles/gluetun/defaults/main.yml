@@ -1,0 +1,71 @@
+---
+# WireGuard gateway for the torrent/servarr stack.
+#
+# gluetun owns the VPN tunnel, the killswitch firewall and the DNS resolver.
+# Containers that share its network namespace (`network_mode:
+# "container:gluetun"`) have no network of their own: they cannot publish
+# ports, cannot join a Docker network, and cannot leak if the tunnel drops,
+# because the killswitch iptables rules live in the namespace they use.
+# Everything that must not go through the tunnel (SWAG, the servarr UIs) stays
+# on `arr_network` and reaches the gateway's proxy as `<container>:<port>`.
+gluetun_container_name: gluetun
+
+# Pinned on purpose. gluetun's environment-variable contract changes across
+# releases (variables get renamed or removed), so a floating tag can break the
+# tunnel on an unrelated playbook run. Bump this together with --tags gluetun.
+gluetun_image: qmcgaw/gluetun:v3.41.3
+
+# Docker network the gateway is attached to. Must be the network of its
+# consumers (servarr containers, SWAG), otherwise they cannot resolve
+# `gluetun` and lose both the proxy and the namespace-bound web UIs.
+gluetun_network_name: arr_network
+
+# Mullvad. OpenVPN is being removed by Mullvad on 2026-01-15, so WireGuard is
+# the only path. Both values come from the same Mullvad WireGuard .json:
+#   WIREGUARD_PRIVATE_KEY <- the `PrivateKey` field
+#   WIREGUARD_ADDRESSES   <- the IPv4 part of the `Address` field
+# The "Wireguard Key" shown on the Mullvad Devices page is NOT the private key.
+# One key is one device slot, and every container behind this tunnel shares it:
+# that is what makes one Mullvad subscription cover the whole stack.
+gluetun_vpn_service_provider: mullvad
+gluetun_vpn_type: wireguard
+# Secret. Keep in host_vars/<host>/secret.yml (ansible-vault).
+gluetun_wireguard_private_key: ""
+gluetun_wireguard_addresses: ""
+
+# Server selection filters. Leave them all empty to let gluetun pick a server.
+# SERVER_HOSTNAMES is deliberately supported but discouraged: if the hostname
+# disappears from Mullvad's server list, the container stops working until the
+# filter is changed.
+gluetun_server_cities: []
+gluetun_server_countries: []
+gluetun_server_hostnames: []
+gluetun_owned_only: ""
+
+# Internal HTTP proxy. The servarr containers reach it as gluetun:8888 over
+# arr_network; no port publishing is involved. It has no ad/tracker filtering
+# (unlike the privoxy the binhex image shipped), and it is a plain HTTP proxy,
+# not SOCKS5.
+gluetun_http_proxy: "on"
+gluetun_http_proxy_port: 8888
+gluetun_http_proxy_user: ""
+gluetun_http_proxy_password: ""
+gluetun_http_proxy_stealth: "off"
+
+# Subnets the gateway and the containers sharing its namespace may reach.
+# Needed for the LAN to access a port published on gluetun, and for a
+# namespace guest to call back to something on the LAN.
+gluetun_firewall_outbound_subnets: "{{ lan_network | default('') }}"
+
+# Ports published on the gateway, in Docker `host:container` form. Not needed
+# for SWAG or the servarr containers (all on arr_network); only for direct LAN
+# access to a namespace guest. Example: ["8112:8112"] for Deluge.
+gluetun_published_ports: []
+
+# gluetun's image ships its own HEALTHCHECK (/gluetun-entrypoint healthcheck),
+# which is what proves the tunnel is up. Do not override it: the wait below and
+# every namespace guest depend on it.
+gluetun_health_retries: 30
+gluetun_health_delay: 5
+
+gluetun_restart_policy: unless-stopped

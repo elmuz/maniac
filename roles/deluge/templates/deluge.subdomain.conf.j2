@@ -9,7 +9,9 @@ server {
         include /config/nginx/resolver.conf;
         add_header Access-Control-Allow-Origin *;
 
-        set $upstream_app {{ deluge_container_name }};
+        {# Deluge has no network of its own: the listening socket is the
+           gateway's, because Deluge shares its namespace #}
+        set $upstream_app {{ gluetun_container_name }};
         set $upstream_port 8112;
         set $upstream_proto http;
         proxy_pass $upstream_proto://$upstream_app:$upstream_port;

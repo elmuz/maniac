@@ -80,3 +80,228 @@ day if the backup source is not narrowed to the configuration only.
 `host_vars/catafalco/vars.yml`. The 90-day projection above therefore no longer
 applies to this host; expect roughly `88.6 MB/day × 30 ≈ 2.7 GB` of parquet at
 steady state.
+
+---
+
+## Torrent VPN gateway (gluetun)
+
+**Raised:** 2026-12-14
+**Host:** catafalco
+**Status:** cutover done 2026-12-21 (gluetun, deluge, slskd running; old store cleaned).
+Verified 2026-12-21 22:10 UTC: slskd healthy/logged in on :5030, SWAG vhosts point at
+`gluetun` and reloaded cleanly; killswitch verified 2026-12-21 (`docker stop gluetun`
+→ `docker exec deluge wget https://am.i.mullvad.net/connected` fails with bad address).
+Remaining by hand: end-to-end SWAG check. App-level HTTP proxy was migrated
+off the old binhex privoxy (`deluge:8118`) in Sonarr/Radarr/Lidarr/Prowlarr
+(done 2026-12-21); verified no new SkyHook `deluge:8118` errors after the edit.
+**Related:** `roles/gluetun`, `roles/deluge`, `roles/slskd`, `catafalco.yml`
+
+### Why
+
+binhex archived `arch-delugevpn` on 2026-11-29 (archive notice commit; last
+functional change 2026-11-12). The image still runs, but it receives no
+Deluge/libtorrent security rebuilds, and it bundled four things in one
+container: tunnel, killswitch, torrent client and proxy. `gluetun` takes the
+tunnel and killswitch; Deluge and slskd run in its network namespace. hotio was
+not an option: it ships no Deluge image, and `hotio/base` is a build base, not a
+gateway.
+
+### Layout
+
+```
+arr_network (docker bridge)
+├── gluetun   ← the only member that owns a tunnel; also the HTTP proxy :8888
+├── swag, radarr, sonarr, prowlarr, lidarr, lazylibrarian
+└── gluetun's namespace
+    ├── deluge  :8112   (no network of its own)
+    └── slskd   :5030   (no network of its own)
+```
+
+SWAG and the servarr containers reach a guest's UI as `gluetun:<port>`; there is
+no port publishing. The servarr containers reach the proxy as `gluetun:8888`.
+
+### Design rules
+
+- A namespace guest has **no** network: no ports, no `networks:`, no second
+  listener on a port already used inside the namespace.
+- gluetun's own image `HEALTHCHECK` is the proof the tunnel and killswitch are
+  up. `roles/gluetun` polls it and aborts the play otherwise, so a guest never
+  starts against an unprotected namespace. Do not replace it with a sleep.
+- One Mullvad WireGuard key = one device slot, shared by everything behind the
+  tunnel. That is what keeps one subscription covering the stack.
+- gluetun's SOCKS endpoint is Shadowsocks (AEAD), not plain SOCKS5, so slskd
+  joins the namespace instead of using a proxy. gluetun's HTTP proxy has no
+  privoxy-style filtering.
+
+### What to put in the vault (only two values)
+
+From the Mullvad WireGuard config file (any server `.json`, the values are the
+same for all of them):
+
+| WireGuard file | Ansible variable | File |
+|---|---|---|
+| `[Interface] PrivateKey` | `gluetun_wireguard_private_key` | `host_vars/catafalco/secret.yml` (vault) |
+| `[Interface] Address` IPv4 part, `/32` kept | `gluetun_wireguard_addresses` | `host_vars/catafalco/vars.yml` |
+
+`[Peer] Endpoint` is **not** used: gluetun asks Mullvad for its server list and
+picks a server from `gluetun_server_cities` (`Milan`, `Zurich` here). Pinning the
+endpoint hostname is possible but discouraged — when Mullvad retires a hostname
+the container stops working until the filter changes.
+
+### If the tunnel never becomes healthy
+
+Measured on first deploy: gluetun looped `Connecting to <relay>:51820` → healthcheck timeout,
+forever. The decisive numbers were on the WireGuard interface (named `tun0` here, not `wg0`;
+the image ships no `wg` binary):
+
+```
+docker exec gluetun ip -s link      # RX 0 B / 0 packets, TX 148 B / 1 packet
+docker exec gluetun cat /tmp/gluetun/ip   # empty
+docker exec gluetun ping -c3 -I 10.67.84.217 1.1.1.1   # 100% loss
+```
+
+`TX 148 B` is exactly one WireGuard **handshake initiation**, with no reply. Without a
+reply, nothing downstream can be the cause: not DNS, not the interface `Address` (a wrong
+address still gets the key-based handshake reply), not MTU, not routing, not the chosen
+relay. The cause was a **wrong / rotated private key**: Mullvad silently ignores a
+handshake from a public key it does not know. Use `PrivateKey` and `Address` from the
+same freshly generated `.json` (generating a config replaces that device's key), and check
+the account has time left.
+
+Other rows of the same table:
+
+| Counters (`ip -s link`) | Meaning |
+|---|---|
+| TX grows, RX stays 0 | no handshake reply: unknown key, or UDP 51820 not leaving/returning |
+| RX and TX both grow, `ip` file empty | tunnel carries packets; only DNS is broken |
+| both ~0 | nothing is egressing at all |
+
+`ping -I` in the Alpine image takes a **source IP**, not an interface name (that is why
+`-I wg0` reports "bad address" rather than "no such device"). For a real handshake readout,
+enter the namespace from the host: `sudo nsenter -t $(docker inspect -f '{{.State.Pid}}'
+gluetun) -n wg show`.
+
+### Cutover checks (in order)
+
+1. [x] **Done 2026-12-21** — gluetun healthy; `docker exec gluetun wget -qO-
+   https://am.i.mullvad.net/connected` → `You are connected to Mullvad (server
+   it-mil-wg-003)`, IP 178.249.211.101.
+2. [x] **Done 2026-12-21** — Deluge started from the existing store and loaded
+   all 36 torrents; slskd healthy and answers on `127.0.0.1:5030` inside the
+   gateway namespace.
+3. [x] **Confirmed** — Deluge logs `on_alert_external_ip: 178.249.211.101`
+   (Mullvad Milan). The fake-torrent tracker check is optional.
+4. [x] **Done** — egress inside guests is the Mullvad IP (Deluge log above,
+   `docker exec gluetun sh -c 'wget -qO- https://am.i.mullvad.net/connected'`).
+5. [x] **Done 2026-12-21** — killswitch: `docker stop gluetun`, then
+   `docker exec deluge wget -T3 -qO- https://am.i.mullvad.net/connected` failed
+   with `wget: bad address 'am.i.mullvad.net'` (no route out of the shared dead
+   namespace); `docker start gluetun` restored the gateway, then guests restart
+   (`docker restart deluge slskd`) so they rejoin the new namespace.
+6. [ ] **Pending** — SWAG: `https://deluge.<site>` and `https://slskd.<site>`
+   load (vhosts now point at `gluetun`). Verified 2026-12-21: both deployed
+   vhost files use `set $upstream_app gluetun;` (:8112 / :5030) and SWAG reloaded
+   nginx cleanly after each change. The end-to-end HTTPS request was not
+   reachable from the sandbox (no DNS for `<site>`), so load both in a browser.
+7. [x] **Done 2026-12-21** — manual app edits: Sonarr/Radarr/Lidarr/LazyLibrarian
+   download-client host `deluge` → `gluetun` (port 8112), credentials/labels
+   unchanged. Verified: LazyLibrarian `config.ini` now has
+   `deluge_host = gluetun` and logs `Deluge: Connection successful`; the last
+   `Name does not resolve (deluge:8112)` entries in Sonarr/Radarr/Lidarr were
+   at 22:21/22:13/22:22 UTC and no new ones appeared after the edits (RSS syncs
+   at 22:26 clean). No slskd/Soulseek download client was present in Lidarr
+   (Soularr is not deployed), so no 5030 host edit was needed there.
+8. [x] **Done** — torrents resumed with labels and save paths unchanged.
+
+### Post-cutover cleanup (catafalco, done by hand 2026-12-21)
+
+Verified on the host after the cutover: the running container is LinuxServer
+(`/lsiopy` in its logs, `[ls.io-init] done`), gluetun has been healthy 6 days,
+Deluge loaded its 36 torrents and reported `on_alert_external_ip: 178.249.211.101`
+(a Mullvad Milan exit). Logs now go to `docker logs` (s6), not to files.
+
+Removed from `/srv/deluge/config`:
+
+- `wireguard/` — the old `wg0.conf` (a private key, no longer used by anything)
+- `privoxy/` — binhex's proxy tree
+- `python-eggs/` — old setuptools cache
+- `supervisord.log`, `supervisord.log.[1-5]` — ~63 MB of binhex supervisor logs
+- `deluged.log`, `deluge-web.log` — binhex supervisor output; the new container
+  logs to `docker logs`
+- empty `custom-cont-init.d/`, `custom-services.d/`
+
+Deliberately kept: `*.bak` (Deluge's own rotating backups — `deluge/config.py`
+moves the old file to `<name>.bak` on every save), `deluged.pid` (written by
+Deluge), `plugin_cache/` and `archive/` (Label plugin state), `perms.txt`,
+`auth`, `hostlist.conf`, `ssl/`, `icons/`.
+
+Still to review by hand: `/srv/deluge/data` (the old `/data` bind mount; make sure
+no torrent points there before deleting).
+
+### Known landmines
+
+- **`exposed_ports` cannot be combined with `network_mode: "container:…"`.**
+  Docker rejects the create with `conflicting options: port exposing and the
+  container type network mode`. Namespace guests declare no ports at all; SWAG
+  reaches them on the gateway (`gluetun:<port>`).
+- LinuxServer runs `deluged -c /config` and creates `/config/core.conf` +
+  `/config/torrents` when missing. That is why the role mounts the directory
+  holding `core.conf` at `/config`: a wrong mount does not error, it starts an
+  empty session.
+- **Deluge's `core.conf` is two concatenated JSON objects**, a
+  `{"file": 1, "format": 1}` header followed by the settings. `from_json`
+  rejects it (`Extra data`); the role strips the header before parsing the two
+  values it asserts. Never rewrite the file with `to_json`; keep Deluge's own
+  format.
+- The binhex image had set `outgoing_interface: "wg0"` in `core.conf` and the
+  client was listening on the tunnel IP. The gateway's interface is named
+  differently (`tun0` under gluetun v3.41.3) and the killswitch already
+  enforces the route inside the shared namespace. The current store has
+  `outgoing_interface: ""`; the role no longer edits `core.conf`, but still
+  asserts `listen_interface` is the tunnel address (binding to all interfaces
+  would expose libtorrent on the bridge) and that `download_location` matches
+  the mergerFS mount (`/home/nobody/Downloads`).
+- The Deluge role no longer discovers the store path or download path: it uses
+  `{{ docker_dir }}/deluge/config` and `/home/nobody/Downloads` as fixed
+  defaults, reads `core.conf` only to validate, and does not stop the container
+  before starting it.
+- binhex leftovers in `/srv/deluge/config` (`wireguard/`, `privoxy/`,
+  `openvpn/`, logs) are outside the tunnel now; delete them after a successful
+  cutover. Keep `/srv/deluge/data` until you are sure no torrent points there.
+- `--tags deluge` or `--tags slskd` alone fails when the gateway is missing (by
+  design); the gluetun role carries the `containers`/`servarr` tags, so a normal
+  `--tags containers` run keeps the order.
+- Stopping or recreating gluetun destroys its network namespace; the guests keep
+  running in the dead namespace (they do not auto-restart, `unless-stopped` only
+  acts on Docker daemon start). After gluetun is back they still have no
+  network until restarted: `docker restart deluge slskd`. Their vhosts 502
+  meanwhile — not a leak.
+- The server catalogue is **embedded in the image** (`//go:embed servers.json`) and
+  the updater's first refresh runs only after `UPDATER_PERIOD` (24 h default), so a
+  freshly pinned tag can still pick relays retired since its build date, burning a
+  few 6-second retries before landing on a live one. That is harmless but noisy;
+  bumping the pin refreshes the catalogue.
+- The gateway proxy has no auth by default; set
+  `gluetun_http_proxy_user`/`gluetun_http_proxy_password` if anything beyond
+  the Docker network can reach `:8888`.
+- **App-level HTTP proxy pointed at `deluge:8118`** (the binhex privoxy that no
+  longer exists), causing `[Warn] SkyHookProxy: Name does not resolve
+  (deluge:8118)` during metadata lookups in Sonarr/Radarr. Fixed 2026-12-21 in
+  Sonarr/Radarr/Lidarr/Prowlarr; check any future app for a leftover privoxy
+  proxy setting on `8118`.
+
+### Deliberately not done
+
+- The servarr containers do **not** egress through the tunnel. Their traffic is
+  API/UI/metadata, not swarm traffic, and proxying them needs a correct
+  `NO_PROXY` for every internal call (Sonarr <-> Prowlarr <-> Deluge), or their
+  sync breaks while looking healthy. Prowlarr's indexer traffic is the only
+  privacy-relevant part; that is a follow-up to verify, not to guess.
+- Mullvad does not port-forward, so the client is not connectable: fewer inbound
+  peers, worse seeding, and some private trackers may mark it unconnectable. No
+  repo change fixes this; only a provider change would.
+
+### Rollback
+
+There is no switch: `git revert` the change. The archived binhex image is still
+pullable, but reverting restores the old shape, not upstream maintenance.

@@ -22,21 +22,36 @@
     mode: "0755"
   become: true
 
-- name: Create docker network
-  ansible.builtin.include_tasks:
-    file: network.yml
+- name: Check that the VPN gateway exists
+  community.docker.docker_container_info:
+    name: "{{ gluetun_container_name }}"
+  register: slskd_gateway_info
+  failed_when: false
 
+- name: Refuse to start slskd without the VPN gateway
+  ansible.builtin.assert:
+    that: slskd_gateway_info.exists | default(false)
+    fail_msg: >-
+      The VPN gateway container '{{ gluetun_container_name }}' does not exist,
+      so slskd cannot join its network namespace. Deploy it first with
+      `ansible-playbook catafalco.yml --tags gluetun`.
+    quiet: true
+
+# Soulseek runs inside the gateway's namespace, so its traffic goes through the
+# tunnel without any proxy setting. The old setup pointed slskd at the binhex
+# container's SOCKS port (9118); gluetun's equivalent is Shadowsocks
+# (AEAD-encrypted), which a plain SOCKS5 client cannot use, so the namespace is
+# the way in.
 - name: Make sure that slskd container is created and running
   community.docker.docker_container:
     name: "{{ slskd_container_name }}"
     image: slskd/slskd:latest
     pull: true
-    networks:
-      - name: "{{ slskd_network_name }}"
-    exposed_ports:
-      - 5030
-      - 5031
-      - 50300
+    network_mode: "container:{{ gluetun_container_name }}"
+    # No exposed_ports: Docker rejects them together with a non-default
+    # network_mode ("conflicting options: port exposing and the container type
+    # network mode"). Ports are only metadata here anyway, and SWAG reaches
+    # slskd on the gateway as gluetun:5030.
     state: started
     env:
       SLSKD_USERNAME: "{{ username }}"
@@ -45,9 +60,6 @@
       SLSKD_SLSK_PASSWORD: "{{ slskd_password }}"
       SLSKD_API_KEY: "{{ slskd_api_key }}"
       SLSKD_REMOTE_CONFIGURATION: "true"
-      SLSKD_SLSK_PROXY_ENABLED: "true"
-      SLSKD_SLSK_PROXY_ADDRESS: "{{ deluge_container_name }}"
-      SLSKD_SLSK_PROXY_PORT: "9118"
       SLSKD_SWAGGER: "true"
       SLSKD_DOWNLOADS_DIR: "/downloads"
       SLSKD_INCOMPLETE_DIR: "/incomplete"

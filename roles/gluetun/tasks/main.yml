@@ -1,0 +1,111 @@
+---
+# The credentials cannot be guessed and a tunnel without them fails at runtime
+# with an opaque WireGuard error, so the play stops with the exact fields to
+# fill instead.
+- name: Assert that the Mullvad WireGuard credentials are configured
+  ansible.builtin.assert:
+    that:
+      - gluetun_wireguard_private_key | default('', true) | length > 0
+      - gluetun_wireguard_addresses | default('', true) | length > 0
+    fail_msg: >-
+      gluetun_wireguard_private_key and gluetun_wireguard_addresses are not set.
+      Generate a WireGuard configuration for one device at
+      https://mullvad.net/en/account/wireguard-config, then put the `PrivateKey`
+      field in host_vars/<host>/secret.yml as gluetun_wireguard_private_key
+      (ansible-vault) and the IPv4 part of the `Address` field in
+      host_vars/<host>/vars.yml as gluetun_wireguard_addresses. The pair is
+      valid for every Mullvad server and counts as one device; the "Wireguard
+      Key" shown on the Devices page is not the private key.
+    quiet: true
+
+- name: Create docker network
+  ansible.builtin.include_tasks:
+    file: network.yml
+
+- name: Build the mandatory gateway environment
+  ansible.builtin.set_fact:
+    gluetun_container_env:
+      VPN_SERVICE_PROVIDER: "{{ gluetun_vpn_service_provider }}"
+      VPN_TYPE: "{{ gluetun_vpn_type }}"
+      WIREGUARD_PRIVATE_KEY: "{{ gluetun_wireguard_private_key }}"
+      WIREGUARD_ADDRESSES: "{{ gluetun_wireguard_addresses }}"
+      HTTPPROXY: "{{ gluetun_http_proxy }}"
+      HTTPPROXY_LISTENING_ADDRESS: ":{{ gluetun_http_proxy_port }}"
+      HTTPPROXY_STEALTH: "{{ gluetun_http_proxy_stealth }}"
+      TZ: "{{ timezone }}"
+
+# gluetun parses several variables as "present means enable" (a proxy user, a
+# server filter), so an empty string is not the same as an absent variable.
+# Drop the empty ones instead of passing them through.
+- name: Add the optional gateway environment
+  ansible.builtin.set_fact:
+    gluetun_container_env: >-
+      {{ gluetun_container_env
+         | ansible.builtin.combine(gluetun_optional_env
+           | ansible.builtin.dict2items
+           | rejectattr('value', 'equalto', '')
+           | ansible.builtin.items2dict) }}
+  vars:
+    gluetun_optional_env:
+      SERVER_CITIES: "{{ gluetun_server_cities | join(',') }}"
+      SERVER_COUNTRIES: "{{ gluetun_server_countries | join(',') }}"
+      SERVER_HOSTNAMES: "{{ gluetun_server_hostnames | join(',') }}"
+      OWNED_ONLY: "{{ gluetun_owned_only }}"
+      FIREWALL_OUTBOUND_SUBNETS: "{{ gluetun_firewall_outbound_subnets }}"
+      HTTPPROXY_USER: "{{ gluetun_http_proxy_user }}"
+      HTTPPROXY_PASSWORD: "{{ gluetun_http_proxy_password }}"
+
+# NET_ADMIN + the tun device are the whole requirement; unlike the archived
+# binhex image this does not run privileged.
+- name: Make sure that the gluetun gateway is created and running
+  community.docker.docker_container:
+    name: "{{ gluetun_container_name }}"
+    image: "{{ gluetun_image }}"
+    pull: true
+    state: started
+    networks:
+      - name: "{{ gluetun_network_name }}"
+    capabilities:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    published_ports: "{{ gluetun_published_ports }}"
+    env: "{{ gluetun_container_env }}"
+    restart_policy: "{{ gluetun_restart_policy }}"
+    # A chatty tunnel log can grow /var/lib/docker unbounded otherwise.
+    log_driver: json-file
+    log_options:
+      max-size: 10M
+      max-file: "4"
+
+# Namespace guests start after this point: a guest that joins a namespace whose
+# firewall is not up yet has unprotected egress, which is the one failure mode
+# this design exists to prevent.
+- name: Wait for the tunnel to report healthy
+  block:
+    - name: Poll the gateway healthcheck
+      community.docker.docker_container_info:
+        name: "{{ gluetun_container_name }}"
+      register: gluetun_info
+      until: >-
+        gluetun_info.container.State.get('Health', {}).get('Status', 'starting')
+        == 'healthy'
+      retries: "{{ gluetun_health_retries }}"
+      delay: "{{ gluetun_health_delay }}"
+      changed_when: false
+  rescue:
+    - name: Report the gateway state when the tunnel does not come up
+      ansible.builtin.debug:
+        msg:
+          - "gluetun never reported healthy. Last state: {{ gluetun_info.container.State | default({}) }}"
+          - "Inspect it with: docker logs --tail 200 {{ gluetun_container_name }}"
+          - >-
+            Then read the WireGuard counters: docker exec {{ gluetun_container_name }}
+            ip -s link. TX growing with RX at 0 means one handshake went out and was
+            never answered: the private key is not a key Mullvad knows (wrong, rotated,
+            or deleted device), or UDP 51820 is blocked. See docs/TODO.md
+            "If the tunnel never becomes healthy".
+          - "A non-empty /tmp/gluetun/ip inside the container means the tunnel is up."
+    - name: Fail instead of starting namespace guests without a tunnel
+      ansible.builtin.fail:
+        msg: "The VPN gateway is not healthy; refusing to continue."

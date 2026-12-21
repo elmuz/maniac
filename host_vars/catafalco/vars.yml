@@ -363,3 +363,27 @@ mqtt_users:
 influxdb_retention_period: "30d"
 
 monitoring_network: influxdb_network
+
+#
+# Torrent VPN gateway
+#
+# One WireGuard tunnel owned by `gluetun`; Deluge and slskd join its network
+# namespace (no network of their own, no leaks), the servarr containers stay on
+# arr_network and reach the gateway's proxy as gluetun:8888. One Mullvad
+# WireGuard key is one device slot and covers every container behind the
+# tunnel, so a single subscription still licenses the stack.
+# See docs/TODO.md "Torrent VPN gateway" for the cutover and checks.
+
+# Secret: lives in host_vars/catafalco/secret.yml (ansible-vault) as
+# gluetun_wireguard_private_key, not here.
+
+# [Interface] Address (IPv4 part, /32 kept) from the same Mullvad WireGuard
+# config file. Not a credential, but the gateway cannot start without it (the
+# role fails loudly while it is empty).
+gluetun_wireguard_addresses: "10.67.84.217/32"
+
+# Server filter. City names are Mullvad's own; gluetun picks one of the matching
+# servers and re-picks on every reconnect. Prefer few, close exits over a wide
+# pool: there is no latency-based selection. Italy: Milan, Palermo.
+# Switzerland: Zurich. Alternates within a short hop: Vienna, Frankfurt.
+gluetun_server_cities: [Milan, Zurich]

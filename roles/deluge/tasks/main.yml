@@ -1,85 +1,105 @@
-# The WireGuard configuration file will be auto generated and will be stored in
-# /config/wireguard/wg0.conf AFTER the first run.
-# Please download your WireGuard configuration file from your VPN provider, start
-# and stop the container to generate the folder /config/wireguard/ and then place
-# your WireGuard configuration file in there.
-
-# Check VPN configuration (mullvad)
-# ```shell
-#    docker exec deluge curl https://am.i.mullvad.net/connected
-# ```
-
-# Check if client is using VPN correctly. Add the following "fake" torrent link
-# with the client `http://checkmytorrentip.net/torrentip/checkMyTorrentIp.png.torrent`
-# then check tracker status. It should give an error of the kind: "Error: Success, your
-# torrent client IP is: x.x.x.x".
 ---
-- name: Create the configuration directory
-  file:
-    path: "{{ docker_dir }}/{{ deluge_container_name }}"
-    state: directory
+# One check up front so a stand-alone `--tags deluge` run fails with a sentence
+# instead of a Docker "namespace not found" error.
+- name: Check that the VPN gateway exists
+  community.docker.docker_container_info:
+    name: "{{ gluetun_container_name }}"
+  register: deluge_gateway_info
+  failed_when: false
 
-- name: Create docker network
-  ansible.builtin.include_tasks:
-    file: network.yml
+- name: Refuse to start Deluge without the VPN gateway
+  ansible.builtin.assert:
+    that: deluge_gateway_info.exists | default(false)
+    fail_msg: >-
+      The VPN gateway container '{{ gluetun_container_name }}' does not exist,
+      so Deluge cannot join its network namespace. Deploy it first with
+      `ansible-playbook catafalco.yml --tags gluetun`.
+    quiet: true
 
-- name: Make sure that Deluge container is created and running
+# The store must exist before the container starts: starting on an empty store
+# creates a fresh session and loses the torrent list and its labels.
+- name: Find the Deluge store
+  ansible.builtin.stat:
+    path: "{{ deluge_config_dir }}/core.conf"
+  register: deluge_store
+
+- name: Refuse to start Deluge on an empty store
+  ansible.builtin.assert:
+    that: deluge_store.stat.exists
+    fail_msg: >-
+      No Deluge store found at {{ deluge_config_dir }}/core.conf. Starting on
+      an empty store creates a fresh session and loses the torrent list and
+      its labels, so the play stops here.
+    quiet: true
+
+# Deluge writes its config as two concatenated JSON objects: a
+# {"file", "format"} header and then the settings. `from_json` rejects the
+# second object ("Extra data"), so the header is stripped first. A plain
+# single-object file is left untouched by the pattern.
+- name: Read the Deluge configuration
+  ansible.builtin.slurp:
+    src: "{{ deluge_config_dir }}/core.conf"
+  register: deluge_core_conf_raw
+
+- name: Parse the Deluge configuration
+  ansible.builtin.set_fact:
+    deluge_core_conf: >-
+      {{ deluge_core_conf_raw.content | b64decode
+         | regex_replace('(?s)^\s*\{\s*"file"\s*:\s*\d+\s*,\s*"format"\s*:\s*\d+\s*\}\s*', '')
+         | from_json }}
+
+# A mismatch here is silent and expensive: torrents would be written outside the
+# mergerFS pool and the existing library would look gone to the servarr apps.
+- name: Refuse a download path outside the mergerFS Downloads mount
+  ansible.builtin.assert:
+    that: >-
+      (deluge_core_conf.download_location | default('', true))
+      == deluge_downloads_container_path
+    fail_msg: >-
+      Deluge's core.conf sets download_location to
+      '{{ deluge_core_conf.download_location | default('') }}', but the mergerFS
+      Downloads mount is bound at '{{ deluge_downloads_container_path }}'.
+      Set Deluge's download path to that directory (or update
+      deluge_downloads_container_path) and re-run.
+    quiet: true
+
+# Incoming connections must keep listening on the tunnel address: binding to
+# all interfaces would also expose libtorrent on the docker bridge.
+- name: Check that Deluge still listens on the tunnel address
+  ansible.builtin.assert:
+    that: >-
+      (deluge_core_conf.get('listen_interface', '') | default('', true))
+      in ['', '0.0.0.0', gluetun_wireguard_addresses.split('/')[0]]
+    fail_msg: >-
+      Deluge's core.conf sets listen_interface to
+      '{{ deluge_core_conf.get('listen_interface', '') }}', which is not the
+      gateway tunnel address ({{ gluetun_wireguard_addresses }}). Set Deluge's
+      network interface to that address or to "none", then re-run.
+    quiet: true
+
+- name: Make sure that Deluge runs inside the VPN gateway namespace
   community.docker.docker_container:
     name: "{{ deluge_container_name }}"
-    image: binhex/arch-delugevpn:2.2.0-8-01
+    image: "{{ deluge_image }}"
     pull: true
-    networks:
-      - name: "{{ deluge_network_name }}"
-    exposed_ports:
-      - 8112
-      - 8118
-      - 9118
-    privileged: true
-    sysctls:
-      net.ipv4.conf.all.src_valid_mark: "1"
     state: started
+    network_mode: "container:{{ gluetun_container_name }}"
+    # No privileged mode and no src_valid_mark sysctl: the tunnel, the firewall
+    # and the routing marks belong to the gateway container.
     env:
-      VPN_ENABLED: "yes"
-      VPN_PROV: custom
-      VPN_CLIENT: wireguard
-      STRICT_PORT_FORWARD: "no"
-      ENABLE_PRIVOXY: "yes"
-      ENABLE_SOCKS: "yes"
-      LAN_NETWORK: "{{ deluge_lan_network }}"
-      NAME_SERVERS: 9.9.9.9,149.112.112.112
-      DELUGE_DAEMON_LOG_LEVEL: info
-      DELUGE_WEB_LOG_LEVEL: info
-      # binhex image: when true the VPN watchdog-script logs every 30s check
-      # (iptables, VPN/Deluge IP, DNS) as `[debug]`, ~15-20k lines/day.
-      # Enable ad hoc (recreate the container) only when debugging VPN leaks.
-      DEBUG: "false"
-      # The image's healthcheck greps for an openvpn|wg *process*, but kernel
-      # WireGuard has no long-running daemon. Check the interface and web UI.
-      # ENABLE_HEALTHCHECK must be 'yes', otherwise healthcheck.sh exits 0
-      # immediately and the health status is meaningless.
-      ENABLE_HEALTHCHECK: "yes"
-      HEALTHCHECK_COMMAND: "wg show >/dev/null 2>&1 && curl -fsS --connect-timeout 5 --max-time 10 http://127.0.0.1:8112/ >/dev/null"
-      UMASK: "000"
       PUID: "{{ guid }}"
       PGID: "{{ guid }}"
       TZ: "{{ timezone }}"
+      UMASK_SET: "000"
     volumes:
-      - "{{ docker_dir }}/{{ deluge_container_name }}/data:/data"
-      - "{{ docker_dir }}/{{ deluge_container_name }}/config:/config"
-      - "{{ mergerfs_root }}/Downloads:/home/nobody/Downloads"
       - /etc/localtime:/etc/localtime:ro
+      - "{{ deluge_config_dir }}:/config"
+      - "{{ deluge_downloads_dir }}:{{ deluge_downloads_container_path }}"
     restart_policy: unless-stopped
-    # No daemon-level log rotation is configured, so bound the json-file log
-    # here; otherwise a chatty container grows /var/lib/docker unbounded.
     log_driver: json-file
     log_options:
       max-size: 10M
       max-file: "4"
-    healthcheck:
-      test: ["CMD", "/usr/local/bin/system/scripts/docker/healthcheck.sh"]
-      interval: 5m
-      retries: 3
-      start_period: 30s
     labels:
       swag.uptime-kuma.enabled: "true"
       swag.uptime-kuma.monitor.name: "{{ deluge_dashboard_name }}"

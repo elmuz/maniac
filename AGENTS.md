@@ -148,6 +148,7 @@ maniac/
 │   │   └── vladgh.samba/   # Samba server
 │   ├── Docker & Containers
 │   │   ├── docker/         # Docker installation
+│   │   ├── gluetun/        # WireGuard VPN gateway (Mullvad) shared by deluge/slskd
 │   │   ├── swag/           # SWAG reverse proxy
 │   │   ├── homer/          # Docker dashboard
 │   │   ├── watchtower/     # Auto-update containers
@@ -341,6 +342,34 @@ changed files look like thousands of errors. Order is `diff` → `sync` → `che
 the command (`snapraid -d d2 fix`), and `-d` does not shorten `check`. `snapraid fix` restores
 content only: replay the `%u:%g %m` baseline with `scripts/replay-fs-perms.py` before starting
 Docker. Procedure and measured timings: [`docs/storage/disk-replacement.md`](docs/storage/disk-replacement.md).
+
+---
+
+## Torrent VPN gateway (gluetun)
+
+binhex archived `arch-delugevpn` on 2026-11-29, so the tunnel is no longer bundled with the torrent
+client. `gluetun` owns one WireGuard tunnel (Mullvad) and Deluge/slskd share its **network
+namespace**; rationale, vault values, cutover steps and checks are in
+[`docs/TODO.md`](docs/TODO.md) ("Torrent VPN gateway (gluetun)"). The rules that change how a
+container is wired:
+
+- **A namespace guest has no network of its own.** `network_mode: "container:gluetun"` means it
+  cannot publish ports, cannot join `arr_network`, cannot set `networks:`, and two guests cannot
+  listen on the same port. Its web UI is reached as `gluetun:<port>` from anything on
+  `arr_network` (SWAG included), because the gateway is the network member.
+- **Never replace the gateway's healthcheck wait with a sleep.** gluetun's own image `HEALTHCHECK`
+  is the only proof the killswitch and tunnel are up; `roles/gluetun` polls it and aborts the play
+  otherwise, so guests never start against an unprotected namespace.
+- **One WireGuard key, one device slot, whole stack.** Every container behind the tunnel shares the
+  same key, so one Mullvad subscription covers the stack. Giving containers their own tunnels only
+  burns device slots and splits the killswitch.
+- **gluetun is not a drop-in SOCKS server.** Its endpoint is Shadowsocks (AEAD-encrypted), not plain
+  SOCKS5, so slskd's `SLSKD_SLSK_PROXY_*` (binhex's `:9118`) is replaced by the namespace join, not
+  re-pointed. Its HTTP proxy (`gluetun:8888`) has no privoxy-style filtering.
+- **Only the private key is a secret.** `gluetun_wireguard_private_key` goes in the host vault;
+  `gluetun_wireguard_addresses` (`[Interface] Address`, IPv4 `/32`) is not sensitive and lives in
+  `host_vars`. `[Peer] Endpoint` is unused: gluetun picks a server from `gluetun_server_cities`.
+  There is no legacy backend to switch to; rollback is `git revert`.
 
 ---
 

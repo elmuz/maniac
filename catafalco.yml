@@ -202,6 +202,16 @@
     #
     # ServArr
     #
+    # The VPN gateway must run before the containers that join its network
+    # namespace (deluge, slskd): gluetun waits for its own healthcheck, so those
+    # guests never start against a tunnel whose killswitch is not up yet.
+    - role: gluetun
+      become: false
+      tags:
+        - gluetun
+        - servarr
+        - containers
+
     - role: deluge
       become: false
       tags:
