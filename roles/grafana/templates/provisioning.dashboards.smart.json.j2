@@ -13,6 +13,10 @@
 {% set system_label = system_ssd.label | default(system_ssd.name | default('unknown')) %}
 {% set cache_disk = (cache_disks | default([]) | first) | default({}) %}
 {% set cache_label = cache_disk.label | default(cache_disk.name | default('unknown')) %}
+{% set smart_disks = (data_disks | default([]))
+   + (parity_disks | default([]))
+   + (cache_disks | default([]))
+   + (system_disks | default([])) %}
 {
   "annotations": {
     "list": [
@@ -154,7 +158,7 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "table",
-          "rawSql": "SELECT DISTINCT device, model, serial_no FROM smart_attribute WHERE host = '$server' AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY serial_no",
+          "rawSql": "SELECT device, COALESCE(MAX(model), CASE serial_no {% for disk in smart_disks %}WHEN '{{ disk.serial }}' THEN '{{ disk.model }}' {% endfor %}ELSE 'unknown' END) AS model, serial_no FROM smart_device WHERE host = '$server' AND time >= $__timeFrom() AND time <= $__timeTo() AND serial_no IS NOT NULL AND serial_no != '' GROUP BY device, serial_no ORDER BY serial_no",
           "refId": "A"
         }
       ],

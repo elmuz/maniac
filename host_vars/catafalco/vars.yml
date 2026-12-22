@@ -284,10 +284,6 @@ system_disks:
     model: CT480BX500SSD1
     serial: 2421E8B28A83
     smart_type: sat
-  - name: NVMe2
-    model: KINGSTON SNV3S1000G
-    serial: 50026B7383E4529D
-    smart_type: nvme
 
 # SnapRAID
 # Pinned: the role only installs what is declared here, so an upstream release
@@ -332,15 +328,16 @@ snapraid_content_files:
 # deploy time (roles/smartd).
 smartd_mail_recipients: ["{{ email }}"]
 
-# Disks whose per-sensor NVMe temperatures are not temperatures. The KINGSTON
-# (NVMe2) reports Sensor 2 = 58 °C while its composite is 38 °C, so smartd
-# mailed a false "58 Celsius reached critical limit of 50 Celsius" every 30
-# minutes. smartd gets `-W 0,0,0` (no temperature reports) for these serials;
-# the composite stays covered by -H (NVMe Critical Warning) and by
-# Telegraf/Grafana (smart_device.temp_c, warning/critical_temperature_time).
+# Disks whose per-sensor NVMe temperatures are not temperatures. The removed
+# KINGSTON SNV3S1000G reported Sensor 2 = 58 °C while its composite was 38 °C,
+# so smartd mailed false "58 Celsius reached critical limit of 50 Celsius"
+# alerts every 30 minutes. smartd gets `-W 0,0,0` (no temperature reports) for
+# these serials; the composite stays covered by -H (NVMe Critical Warning) and
+# by Telegraf/Grafana (smart_device.temp_c, warning/critical_temperature_time).
 # Re-check after a smartmontools upgrade: >= 7.5 only checks the composite.
-smartd_temperature_ignored_serials:
-  - "50026B7383E4529D"
+# The KINGSTON (50026B7383E4529D) was removed on 2026-12-22; keep this list
+# empty until another NVMe needs it.
+smartd_temperature_ignored_serials: []
 #
 # Security
 #
