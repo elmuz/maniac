@@ -373,3 +373,25 @@ that is the intentional `spanNulls: false` behaviour, not missing data.
 **To finish:** `ansible-playbook catafalco.yml -K --tags "telegraf,smartd,grafana"`
 and restart Grafana (provisioning reload). Verify `ZVTG3QK6` replaces `ZVTFE2SL`
 in `smart_device` and the Detected Disks panel lists Data1, Data2, Parity1.
+
+---
+
+## Grafana admin password not vault-sourced (B-03)
+
+**Raised:** 2026-12-22
+**Host:** catafalco
+**Status:** closed 2026-12-22 — standard rsync backup job added for the data directory
+**Related:** `docs/backup/backup-plan.md` B-03 / B-P1-4
+
+**Issue:** Grafana was to be treated as rebuildable (single admin user) on the
+condition that the password comes from the vault. The role does not set
+`GF_SECURITY_ADMIN_PASSWORD` and no `grafana_admin_password`-style variable
+exists, so the password hash lives only in `/srv/grafana/data/grafana.db`.
+There was no Grafana backup job either.
+
+**Resolution:** `roles/grafana` now includes the standard `backup_service.yml`
+job: daily at 05:00, stops `grafana`, rsyncs `/srv/grafana` to
+`docker-volumes-backup` with `/provisioning/` excluded, so only the bind-mounted
+`/srv/grafana/data` is backed up. The existing rclone job carries it to julia.
+No vault-source wiring added; no backup job is needed for SWAG (rebuildable from
+Ansible + vault) or Stirling PDF (disposable).

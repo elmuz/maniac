@@ -143,6 +143,19 @@
       swag.uptime-kuma.monitor.name: Grafana
       swag.uptime-kuma.monitor.url: "{{ grafana_dashboard_url }}"
 
+- name: Setup backup cron job
+  ansible.builtin.include_tasks: tasks/backup_service.yml
+  vars:
+    service_name: "{{ grafana_container_name }}"
+    cron_schedule: "0 5 * * *"
+    backup_cli_args:
+      source_paths: "{{ docker_dir }}/{{ grafana_container_name }}"
+      destination_path: "{{ mergerfs_root }}/docker-volumes-backup"
+      container_names_str: "{{ grafana_container_name }}"
+      # Only the bind-mounted data directory is backup state; provisioning is
+      # rendered by this role and is excluded from the staging copy.
+      exclude_paths: "/provisioning/"
+
 - name: Install the SWAG config files
   template:
     src: "{{ grafana_container_name }}.subdomain.conf.j2"

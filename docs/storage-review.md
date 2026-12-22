@@ -560,8 +560,10 @@ the commits here could not run the hooks.
 From [`docs/backup/backup-plan.md`](backup/backup-plan.md), still relevant to storage safety:
 **B-P0-3** (`generic_backup.sh` can leave containers stopped: `set -e` and no restart trap),
 **B-P0-4** (the restore path is untested and deletes; keep `docker_restore_volumes_backup` off),
-**B-P0-5** (non-atomic `latest.sql.gz` dumps), **B-03** (grafana/swag/stirling-pdf have no jobs),
-**B-08** (backup freshness monitoring). From this review: uncache target 60–65 %, julia snapshot
+**B-P0-5** (non-atomic `latest.sql.gz` dumps), **B-08** (backup freshness monitoring).
+**B-03** is decided (2026-12-22): SWAG rebuildable from Ansible + vault, Stirling PDF
+disposable; Grafana now has a standard daily `generic_backup.sh` job limited to its bind-mounted
+data directory (`/provisioning/` excluded), which the rclone mirror carries offsite. From this review: uncache target 60–65 %, julia snapshot
 retention/timing, offsite copy for service configs, restore drills, `hd_idle_parser.py`,
 one-off `snapraid touch`, boot-order hint (`x-systemd.requires-mounts-for=`). A second parity
 disk remains the last thing to buy.

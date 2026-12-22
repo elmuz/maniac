@@ -94,12 +94,12 @@ The result is a **daily per-service mirror** to a local staging directory, follo
 
 ### 3.3 Stateful and not covered
 
-| Service | State | Why it matters |
-|---|---|---|
-| `grafana` | `/srv/grafana/data/grafana.db`, plugins, exports | Users, API keys, annotations, alert rules, dashboard versions. Provisioned dashboards are reproducible; user-created content is not. |
-| `swag` | `/srv/swag/{nginx,letsencrypt,dns-conf,fail2ban}` | TLS certificates/account keys, nginx base config, fail2ban DB, DNS credentials. Mostly reproducible, but reissuing certs and rebuilding nginx state is avoidable pain. |
-| ~~`invidious`~~ | ~~Postgres database, currently in the container writable layer~~ | Resolved by B-01: `/srv/invidious/db/data` is now the Postgres volume and a daily `generic_backup.sh` job exists. |
-| `stirling-pdf` | `/srv/stirling-pdf/{extraConfigs,trainingData}` | Settings/fonts; low value but still stateful. No backup job. |
+| Service | State | Why it matters | Decision (2026-12-22) |
+|---|---|---|---|
+| `grafana` | `/srv/grafana/data/grafana.db`, plugins, exports | Users, API keys, annotations, alert rules, dashboard versions. Provisioned dashboards are reproducible; user-created content is not. | **Covered (2026-12-22):** daily `generic_backup.sh` job backs up the bind-mounted data directory (`/srv/grafana/data`, `/provisioning/` excluded), stopping/restarting `grafana`; mirrored offsite by the existing rclone job. No vault wiring needed. |
+| `swag` | `/srv/swag/{nginx,letsencrypt,dns-conf,fail2ban}` | TLS certificates/account keys, nginx base config, fail2ban DB, DNS credentials. Mostly reproducible, but reissuing certs and rebuilding nginx state is avoidable pain. | **Rebuildable** from Ansible + vault; no backup job. The Cloudflare DNS config is templated from the vault and certs/account keys are regenerated via DNS-01. Accept the reissue cost. |
+| ~~`invidious`~~ | ~~Postgres database, currently in the container writable layer~~ | Resolved by B-01: `/srv/invidious/db/data` is now the Postgres volume and a daily `generic_backup.sh` job exists. | Covered by B-01. |
+| `stirling-pdf` | `/srv/stirling-pdf/{extraConfigs,trainingData}` | Settings/fonts; low value but still stateful. No backup job. | **Disposable**; no backup job. |
 
 ### 3.4 Stateless / regenerable
 
@@ -142,8 +142,8 @@ The result is a **daily per-service mirror** to a local staging directory, follo
 - **B-P1-3: No backup monitoring for per-service jobs.**
   The rclone jobs ping Healthchecks on success, but the per-service `generic_backup.sh` jobs only append to `/var/log/backups/*.log`. A silently failing backup is only discovered when it is needed. There is no freshness check, no failure notification, and no log rotation.
 
-- **B-P1-4: Grafana, SWAG, and Stirling PDF have no jobs.**
-  Grafana’s `grafana.db` is real state. SWAG’s certificates and fail2ban state are expensive to rebuild. Stirling PDF is low value but cheap to include.
+- **B-P1-4: Grafana, SWAG, and Stirling PDF have no jobs.** — **DECIDED 2026-12-22 (B-03).**
+  SWAG is treated as rebuildable from Ansible + vault (certs reissued via DNS-01); Stirling PDF is disposable and intentionally not backed up. Grafana now has a standard daily `generic_backup.sh` job for its data directory (see B-03).
 
 - **B-P1-5: The backup control plane is not independently protected.**
   Duplicati’s job definitions and encryption settings live in `/srv/duplicati/config`, which is only mirrored to Julia. The B2 credentials and `SETTINGS_ENCRYPTION_KEY` are in the Ansible vault, but the vault password (`~/.vault_pass`, `.vaults`) is local. There is no restic password yet. The vault file is in Git, but the vault password needs separate escrow.
@@ -211,11 +211,11 @@ The existing `roles/restic` already provides the repository/config/retention pat
 - [x] **B-02 — Bring Immich uploads into the backup.** — **CLOSED 2026-10-26: not applicable.**
   Immich does not own the photo library. It reads the externally managed `Pictures` tree through `EXTERNAL_PATH` (read-only), which is already handled by the Julia/Duplicati paths. `UPLOAD_LOCATION` is unused and its contents are disposable; recovery only needs the Immich DB and config, both covered by the existing dump plus `generic_backup.sh`. No migration or extra restic path is needed. Reopen only if uploads become part of the real workflow.
 
-- [ ] **B-03 — Add missing backup jobs.**
-  - `grafana`: daily, stop `grafana`, rsync `/srv/grafana`.
-  - `swag`: daily or weekly; either stop briefly and rsync `/srv/swag`, or use restic while running (certs/config are mostly stable).
-  - `stirling_pdf`: weekly, low priority.
-  - **Done when:** each service has a job, a log, and a Healthchecks ping.
+- [x] **B-03 — Resolve coverage for Grafana, SWAG, and Stirling PDF.** — **decided 2026-12-22.**
+  - [x] `swag`: **rebuildable** from the Ansible role + vault (`dns-conf/cloudflare.ini` is templated from the vault). TLS certificates/account keys are reissued via DNS-01; accept that cost. No backup job.
+  - [x] `stirling_pdf`: **disposable**; no backup job, no retention requirement.
+  - [x] `grafana`: standard `backup_service.yml` job added to `roles/grafana` — daily at 05:00, stops `grafana`, rsyncs `/srv/grafana` with `/provisioning/` excluded (provisioning is Ansible-rendered), so only the bind-mounted `/srv/grafana/data` is captured. The existing rclone job mirrors `docker-volumes-backup/grafana` to julia automatically. No vault-sourced password / extra orchestration needed.
+  - **Done when:** the three decisions are recorded and, for Grafana, either the password is vault-sourced or `grafana.db` is included in a backup job. (Met: Grafana's data directory is in the daily rsync backup.)
 
 - [ ] **B-04 — Harden `files/generic_backup.sh`.**
   > **Partially implemented (`34261c0`).** The destination is checked before any container is
@@ -304,7 +304,7 @@ The existing `roles/restic` already provides the repository/config/retention pat
   - **Done when:** no two heavy jobs overlap and rclone never sees a partial backup.
 
 - [ ] **B-12 — Run a restore drill.**
-  Restore at least Grafana, Immich (DB plus verification of the read-only external-library mount), Sonarr, and SWAG into a scratch environment. Record the steps and timings in this document.
+  Restore at least Grafana (from the daily staging copy of `/srv/grafana/data`), Immich (DB plus verification of the read-only external-library mount), Sonarr, and SWAG (rebuild from Ansible + vault) into a scratch environment. Record the steps and timings in this document.
   - **Done when:** the drill succeeds and the runbook is updated with any deviations.
 
 - [ ] **B-13 — Decide the `Media/Books` policy.**
