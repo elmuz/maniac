@@ -10,7 +10,9 @@ investigation.
 
 **Raised:** 2026-10-25
 **Host:** catafalco
-**Status:** answered (projection), one open item (file count)
+**Status:** closed 2026-12-22 — file-count check done; compaction does not
+happen in InfluxDB 3 Core, and the owner accepts the resulting ~12-day range
+cap for now (no config change; see below)
 **Related:** `docs/storage-review.md` P0-4 (the daily backup copies the whole store)
 
 ### Question
@@ -66,6 +68,31 @@ To check later:
    docker input frequency, or accept that long-range queries need tighter time
    ranges.
 
+**Checked 2026-12-22 (catafalco):** neither day shrinks nor compactor exists.
+`system.parquet_files` now holds **103 410 files / 2.64 GB / 69.0 M rows** across
+30 days (2026-11-22 → 2026-12-22; data older than 30 days has been dropped, so
+the 30d retention is active). Every full day is still **~3 450–3 530 files and
+~88–90 MB** (~166 files/table/day), identical to the 2026-10-25 rate — nothing
+merged the older files. The store size matches the 30-day projection
+(~2.7 GB).
+
+Consequence confirmed empirically: `SELECT count(*) FROM docker_container_cpu
+WHERE time > now() - INTERVAL 15 DAY` fails with HTTP 500 "Query would scan
+2000 Parquet files, exceeding the file limit", and the same for 30 days. A single
+measurement is ~167 files/day, so the current limit allows only ~12 days even
+for one measurement; any panel wider than that returns 500. Reducing the docker
+input interval shrinks bytes/rows, not the file count per table (flush cadence
+is ~9 min), so it does not fix this. `INFLUXDB3_QUERY_FILE_LIMIT` is still
+`"2000"` in `roles/influxdb/tasks/main.yml`; covering 30 days of one measurement
+needs ~5 000, and InfluxDB 3 Core prints that compaction is only available in
+Enterprise.
+
+**Decision (2026-12-22, owner):** accept the limit for now. Keep
+`INFLUXDB3_QUERY_FILE_LIMIT: "2000"` unchanged; long-range panels must stay
+within roughly 12 days of a single measurement. Revisit only if a wider panel
+is needed, at which point raise the limit (6 000–10 000 for 30 days) or move
+the dashboard range to <= ~12 days.
+
 Note this interacts with P0-4 in `docs/storage-review.md`: an ~8–9 GB store is also
 what gets `rsync --delete`'d into `docker-volumes-backup` and mirrored to julia every
 day if the backup source is not narrowed to the configuration only.
@@ -91,7 +118,11 @@ steady state.
 Verified 2026-12-21 22:10 UTC: slskd healthy/logged in on :5030, SWAG vhosts point at
 `gluetun` and reloaded cleanly; killswitch verified 2026-12-21 (`docker stop gluetun`
 → `docker exec deluge wget https://am.i.mullvad.net/connected` fails with bad address).
-Remaining by hand: end-to-end SWAG check. App-level HTTP proxy was migrated
+End-to-end SWAG check (`https://deluge.<site>`, `https://slskd.<site>`) confirmed in a
+browser by the owner. `/srv/deluge/data` (the old `/data` bind mount) was deleted by
+the owner; it was not mounted by the current container, which binds only `/config` and
+`mergerfs_root/Downloads` → `/home/nobody/Downloads`.
+App-level HTTP proxy was migrated
 off the old binhex privoxy (`deluge:8118`) in Sonarr/Radarr/Lidarr/Prowlarr
 (done 2026-12-21); verified no new SkyHook `deluge:8118` errors after the edit.
 **Related:** `roles/gluetun`, `roles/deluge`, `roles/slskd`, `catafalco.yml`
@@ -198,11 +229,11 @@ gluetun) -n wg show`.
    with `wget: bad address 'am.i.mullvad.net'` (no route out of the shared dead
    namespace); `docker start gluetun` restored the gateway, then guests restart
    (`docker restart deluge slskd`) so they rejoin the new namespace.
-6. [ ] **Pending** — SWAG: `https://deluge.<site>` and `https://slskd.<site>`
-   load (vhosts now point at `gluetun`). Verified 2026-12-21: both deployed
-   vhost files use `set $upstream_app gluetun;` (:8112 / :5030) and SWAG reloaded
-   nginx cleanly after each change. The end-to-end HTTPS request was not
-   reachable from the sandbox (no DNS for `<site>`), so load both in a browser.
+6. [x] **Done** — SWAG: `https://deluge.<site>` and `https://slskd.<site>`
+   load (vhosts point at `gluetun`). Verified 2026-12-21: both deployed vhost
+   files use `set $upstream_app gluetun;` (:8112 / :5030) and SWAG reloaded
+   nginx cleanly after each change. End-to-end browser check confirmed by the
+   owner; the sandbox had no DNS for `<site>`.
 7. [x] **Done 2026-12-21** — manual app edits: Sonarr/Radarr/Lidarr/LazyLibrarian
    download-client host `deluge` → `gluetun` (port 8112), credentials/labels
    unchanged. Verified: LazyLibrarian `config.ini` now has
@@ -235,8 +266,18 @@ moves the old file to `<name>.bak` on every save), `deluged.pid` (written by
 Deluge), `plugin_cache/` and `archive/` (Label plugin state), `perms.txt`,
 `auth`, `hostlist.conf`, `ssl/`, `icons/`.
 
-Still to review by hand: `/srv/deluge/data` (the old `/data` bind mount; make sure
-no torrent points there before deleting).
+Verified after cutover: `/srv/deluge/config` has none of the binhex leftovers;
+`plugins/.python-eggs`, `plugins/`, `state/`, `label.conf`, `web.conf`,
+`session.state` and the 11-byte `deluged.log` ("Exiting...") were created by
+the LinuxServer container. `core.conf` parses cleanly, `download_location` is
+`/home/nobody/Downloads` and `listen_interface` is the Mullvad tunnel address (`10.67.84.217`).
+Two stale-but-dormant paths remain in `core.conf`: `torrentfiles_location:
+/data/torrents` (`copy_torrent_file` is false) and `move_completed_path:
+/data/completed` (`move_completed` is false) — harmless, but worth resetting if
+either feature is ever enabled.
+
+`/srv/deluge/data` (the old `/data` bind mount) was deleted by the owner after the
+cutover; it was never mounted by the current container.
 
 ### Known landmines
 
@@ -305,3 +346,30 @@ no torrent points there before deleting).
 
 There is no switch: `git revert` the change. The archived binhex image is still
 pullable, but reverting restores the old shape, not upstream maintenance.
+
+---
+
+## SMART dashboard missing idle mechanical disks after Data2 replacement
+
+**Raised:** 2026-12-22
+**Host:** catafalco
+**Status:** open — dashboard query fixed in the repo; needs a deploy
+
+**Symptoms:** the S.M.A.R.T. dashboard listed six serials but only showed one
+mechanical drive (Data1). `smart_device` rows for `Data2` still carried the old
+serial `ZVTFE2SL` (removed in the 2026-11-22 replacement) and no rows existed for
+`ZVTG3QK6`. Journal showed Telegraf still calling smartctl on
+`ata-ST18000NT001-3NF101_ZVTFE2SL` every 5 minutes: `--tags telegraf,smartd` had
+not been run after the `host_vars` serial change (the runbook step).
+
+**Second cause:** "Detected Disks" queried `smart_attribute`, which has no rows
+for a disk in standby (`nocheck = "standby"`), so even correctly polled idle
+mechanical disks disappeared from the table. The panel now queries
+`smart_device` (every poll, including standby) and falls back to the host_vars
+model via `CASE`, so all monitored disks are listed. Temperature/history panels
+still have no series for a disk that stayed in standby for the whole window —
+that is the intentional `spanNulls: false` behaviour, not missing data.
+
+**To finish:** `ansible-playbook catafalco.yml -K --tags "telegraf,smartd,grafana"`
+and restart Grafana (provisioning reload). Verify `ZVTG3QK6` replaces `ZVTFE2SL`
+in `smart_device` and the Detected Disks panel lists Data1, Data2, Parity1.
