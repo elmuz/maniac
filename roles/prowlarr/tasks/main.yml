@@ -11,17 +11,31 @@
   ansible.builtin.include_tasks:
     file: network.yml
 
-- name: Make sure that FlareSolverr container is created and running
+- name: Remove the retired FlareSolverr container
   community.docker.docker_container:
-    name: flaresolverr
-    image: ghcr.io/flaresolverr/flaresolverr:latest
+    name: "{{ prowlarr_retired_flaresolverr_container_name }}"
+    state: absent
+
+# Byparr exposes the FlareSolverr `/v1` API on port 8191 and also carries the
+# `flaresolverr` network alias, so the host in Prowlarr's existing indexer-proxy
+# config keeps resolving without a UI change. PROXY_SERVER is required: Byparr
+# ignores the JSON `proxy` field Prowlarr sends, and without it the
+# cf_clearance cookie is minted for the host IP while Prowlarr's follow-up
+# request leaves through gluetun, so Cloudflare rejects the cookie.
+- name: Make sure that Byparr is created and running
+  community.docker.docker_container:
+    name: "{{ prowlarr_byparr_container_name }}"
+    image: "{{ prowlarr_byparr_image }}"
     pull: true
     networks:
       - name: "{{ prowlarr_network_name }}"
+        aliases:
+          - flaresolverr
     state: started
     env:
       LOG_LEVEL: info
       TZ: "{{ timezone }}"
+      PROXY_SERVER: "{{ prowlarr_byparr_proxy_server }}"
     restart_policy: unless-stopped
 
 - name: Make sure that Prowlarr container is created and running

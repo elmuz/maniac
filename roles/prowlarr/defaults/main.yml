@@ -9,3 +9,30 @@ prowlarr_homer:
   category: servarr
   type: Prowlarr
   apikey: "{{ homer_api_keys['Prowlarr'] }}"
+
+# Cloudflare solver behind Prowlarr's `flaresolverr` indexer proxy.
+#
+# 1337x's Cloudflare challenge (measured 2026-12-30) defeated FlareSolverr
+# 3.5.2 when the browser request exited through Mullvad (`gluetun:8888`:
+# `Challenge detected. Title found: Just a moment...` → 60 s timeout). Byparr
+# is a drop-in replacement for the same `/v1` API (Camoufox) and solves the
+# challenge through the same Mullvad exit.
+#
+# Two details that are easy to miss:
+# - Prowlarr does not use the solver's HTML: it saves the `cf_clearance`
+#   cookies + UA and re-requests the indexer itself through its global proxy.
+#   Solver and follow-up must exit from the same IP, or Cloudflare rejects the
+#   cookie and Prowlarr still reports "blocked by CloudFlare Protection".
+# - Byparr ignores the FlareSolverr JSON `proxy` field Prowlarr sends (its
+#   request model drops unknown keys), so the egress proxy is configured with
+#   the `PROXY_SERVER` env var instead. Keep it in sync with Prowlarr's
+#   Settings -> General -> Proxy (Host/Port).
+#
+# Prowlarr's indexer proxy is still the built-in "FlareSolverr" type (it is
+# what speaks the `/v1` API) and answers to the `flaresolverr` host alias; the
+# `flaresolverr` tag on indexers/proxy is only a label. Renaming the proxy in
+# the Prowlarr UI or pointing Host at `http://byparr:8191/` is optional.
+prowlarr_byparr_container_name: byparr
+prowlarr_byparr_image: ghcr.io/thephaseless/byparr:latest
+prowlarr_byparr_proxy_server: "http://gluetun:8888"
+prowlarr_retired_flaresolverr_container_name: flaresolverr

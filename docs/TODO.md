@@ -6,6 +6,97 @@ investigation.
 
 ---
 
+## Cloudflare-protected indexers blocked (Prowlarr + FlareSolverr/Byparr + Mullvad)
+
+**Raised:** 2026-12-30
+**Host:** catafalco
+**Status:** closed 2026-12-30 15:25 UTC — Byparr deployed with `PROXY_SERVER=http://gluetun:8888`; 1337x test green through Mullvad (no CloudFlare warnings in Prowlarr after 13:50:17; `docker inspect` confirmed the env; `docker logs byparr` showed Challenge solved / 200 OK). RuTracker (tagged `flaresolverr`) test green at 15:24: trace shows Byparr solving both `tracker.php` and the login POST, `Authentication succeeded`, tracker page 200. FlareSolverr removed from the role; Byparr is the only solver. BitSearch is not a solver problem: Cloudflare returns HTTP 522 (origin down) for `bitsearch.to` / `solidtorrents.eu`.
+**Related:** `roles/prowlarr` (`prowlarr_byparr_proxy_server`, Byparr-only), Prowlarr's built-in FlareSolverr indexer proxy (UI)
+
+### Diagnosis
+
+1337x (plus EZTV, BitSearch, RuTracker) showed the red test-failure triangle in Prowlarr.
+Two distinct failures, same underlying cause — Cloudflare's challenge to the Mullvad exit:
+
+| Path | Log evidence |
+|---|---|
+| Tagged `flaresolverr` | FlareSolverr: `Challenge detected. Title found: Just a moment...` → `Error solving the challenge. Timeout after 60.0 seconds` (500) every run since 2026-12-26; Prowlarr: `HTTP request failed: [500:InternalServerError] [POST] at [http://flaresolverr:8191/v1]` |
+| No tag (direct) | Prowlarr: `Unable to access 1337x.to, blocked by CloudFlare Protection.` — direct HTTP can never pass a JS challenge |
+
+FlareSolverr 3.5.2 works: `https://prowlarr.servarr.com/v1/ping` solves in ~0.8 s, and a
+manual `request.get` for `https://1337x.to/cat/Movies/1/` **without** the `proxy` field
+returned `{"status": "ok", "message": "Challenge solved!"}` with the Movies HTML (200).
+
+Where the proxy comes from: Prowlarr `Settings → General → Proxy` (`Use Proxy`, HTTP(S)
+`gluetun:8888`, `Ignored Addresses: flaresolverr`) injects
+`"proxy": {"url": "http://gluetun:8888"}` into the FlareSolverr `/v1` request body, so
+FlareSolverr's browser exits through Mullvad. `Ignored Addresses: flaresolverr` only
+bypasses the proxy for Prowlarr's call to the solver API, not for the target fetch.
+
+### Prepared fix (Byparr deployed 2026-12-30, verification blocked on proxy mismatch)
+
+`roles/prowlarr` now deploys Byparr only (FlareSolverr support removed; the role deletes
+any leftover `flaresolverr` container):
+
+- `byparr` = `ghcr.io/thephaseless/byparr:latest`, same `/v1` API on 8191, Camoufox
+  engine, with the network alias `flaresolverr` so Prowlarr's existing indexer-proxy host
+  keeps resolving.
+- Prowlarr application-side references are minimal: the built-in indexer-proxy **type** is
+  still named FlareSolverr (that is the API it speaks), the indexer `flaresolverr` **tag**
+  is just a label selecting the proxy, and the "requires FlareSolverr" info text in
+  indexer definitions is code-level. Only optional cosmetic change: Settings → Indexer
+  Proxies → FlareSolverr → rename to Byparr / Host `http://byparr:8191/` (drop the alias
+  then, or keep it).
+- Remember to keep the `flaresolverr` **tag** on 1337x (it selects the proxy; without it
+  Prowlarr goes direct and is blocked). Tagged indexers only sync to apps carrying the
+  same tag.
+
+### Measured 2026-12-30 13:27–13:50 UTC (Byparr works; Prowlarr's follow-up fails)
+
+Byparr solved the challenge on every Prowlarr test (`Done https://1337x.to/cat/Movies/1/
+ in 15–28 s`, POST /v1 200 OK) but Prowlarr still ended with `Unable to access 1337x.to,
+blocked by CloudFlare Protection.` Cause: Prowlarr's `FlareSolverr.PostResponse`
+(`src/NzbDrone.Core/IndexerProxies/FlareSolverr/FlareSolverr.cs`) does NOT use the
+solution HTML. It takes the returned cookies (`cf_clearance`) and UA, then **repeats the
+indexer request itself** through Prowlarr's global proxy (`gluetun:8888`). Byparr ignores
+the FlareSolverr JSON `proxy` field (`src/models.py` has no `proxy` attribute; pydantic
+drops unknown keys), so its browser exited via the host IP: the cookie was minted for the
+home IP and then presented from Mullvad → Cloudflare rejects it. (The earlier manual
+`proxy`-field test therefore also ran from the host IP and did not prove VPN solving.)
+
+Byparr supports egress proxying only via `PROXY_SERVER` env (or `X-Proxy-Server` header);
+role now sets `PROXY_SERVER: http://gluetun:8888` (`prowlarr_byparr_proxy_server`) so the
+solver and Prowlarr's follow-up request share the same exit IP.
+
+### Resolution / follow-up
+
+1. Done: `ansible-playbook catafalco.yml -K --tags prowlarr` recreated Byparr with
+   `PROXY_SERVER=http://gluetun:8888`; 1337x Test reported green. Both the solver fetch and
+   Prowlarr's cookie follow-up now exit via the same Mullvad address, so `cf_clearance`
+   matches.
+2. RuTracker: tag `flaresolverr` added and verified green (trace 15:24: Byparr solved
+   `tracker.php` + `login.php` POST, replay got 302 -> `index.php` 200 -> `Authentication
+   succeeded`). It is a native C# indexer (semi-private, login) — upstream issue #2801
+   about login form `login=Login` vs `Вход` did not block it once the replay cookie matched
+   the solver exit IP; an earlier `RuTracker Auth Failed` was from a test before/with wrong
+   saved password.
+3. EZTV still to confirm with a Test (definition has `info_flaresolverr`, keep tag
+   `flaresolverr`); BitSearch stays untagged — site returns CF 522, retry later. Tagged
+   indexers only sync to apps carrying the same `flaresolverr` tag.
+4. If the Mullvad exit later changes or Cloudflare tightens again and Byparr cannot solve,
+   fall back to a residential/ISP proxy in both Prowlarr's global Proxy and
+   `prowlarr_byparr_proxy_server`, or accept direct egress (unset Prowlarr global proxy and
+   `prowlarr_byparr_proxy_server: ""`) — direct Byparr is known to solve.
+5. Sonarr's Torznab Test right after the fix returned `429 TooManyRequests` from Prowlarr:
+   `GET /api/v1/indexerStatus` showed RuTracker disabled till 02:40Z due to failure backoff
+   (escalation periods 1m..24h). A successful Prowlarr Test clears `DisabledTill` via
+   `RecordSuccess`; the 429 then disappeared. BitSearch (id 4) stays backed off until
+   2026-12-31T14:11Z from the 522s — disable it or wait for the site.
+6. Separate open issue from the same logs: LimeTorrents sync to Radarr/Lidarr fails with
+   `Query successful, but no results in the configured categories` (HTTP 400).
+
+---
+
 ## InfluxDB store growth vs. 90-day retention
 
 **Raised:** 2026-10-25

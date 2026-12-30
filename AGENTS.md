@@ -373,6 +373,43 @@ container is wired:
 
 ---
 
+## Indexer Cloudflare solver (Prowlarr)
+
+Prowlarr reaches Cloudflare-protected indexers (1337x, EZTV, BitSearch, RuTracker) through
+its `flaresolverr` indexer proxy, selected by the indexer tag of the same name. The request
+chain is: Sonarr/Radarr → Prowlarr → `flaresolverr:8191` → browser fetch → `gluetun:8888`
+(Mullvad) → site. The `gluetun` hop is not configured in FlareSolverr: Prowlarr's global
+Proxy setting injects `"proxy": {"url": "http://gluetun:8888"}` into every `/v1`
+request body, and `Ignored Addresses: flaresolverr` only exempts Prowlarr's own call to the
+solver API, not the target fetch.
+
+- **FlareSolverr 3.5.2 cannot solve 1337x's current Cloudflare challenge from a Mullvad
+  exit** (`Challenge detected. Title found: Just a moment...` → 60 s timeout). The same
+  request without the `proxy` field is solved in ~1 s, so the failing variable is the exit
+  IP. Without the `flaresolverr` tag Prowlarr goes direct and reports `Unable to access
+  1337x.to, blocked by CloudFlare Protection` — direct access never passes, always tag it.
+- **Prowlarr does not use the solver's HTML.** `FlareSolverr.PostResponse` saves the
+  `cf_clearance` cookies + UA, then re-requests the indexer itself through Prowlarr's
+  global proxy. Solver and follow-up must therefore exit from the **same IP** or Cloudflare
+  rejects the cookie and Prowlarr still logs `blocked by CloudFlare Protection` even when
+  the solver returned 200 OK.
+- **Byparr ignores the FlareSolverr JSON `proxy` field** (its pydantic model drops unknown
+  keys) — it only proxies via `PROXY_SERVER` env / `X-Proxy-Server` header. The role sets
+  `PROXY_SERVER: http://gluetun:8888` (`prowlarr_byparr_proxy_server`); keep it in sync
+  with Prowlarr's global Proxy setting, or both must be emptied together.
+- **Byparr is the only solver.** `roles/prowlarr` deploys `byparr` (Camoufox-based
+  drop-in for the same `/v1` API) and removes the retired `flaresolverr` container. Byparr
+  carries the network alias `flaresolverr`, so Prowlarr's built-in "FlareSolverr" indexer
+  proxy (the type that speaks `/v1`) keeps resolving without a UI change; the
+  `flaresolverr` tag on indexers and the proxy is only a label. To rename in the UI, edit
+  Settings → Indexer Proxies → Name/Host (`http://byparr:8191/`) — optional.
+- **Anonymising the indexer fetch without Mullvad** means a residential/ISP proxy in
+  Prowlarr's global Proxy setting, or accepting a scoped direct exception for 1337x
+  (`1337x.to,*.1337x.to` in Ignored Addresses, verify the proxy field disappears from the
+  FlareSolverr request log). Torrent traffic stays behind gluetun regardless.
+
+---
+
 ## Monitoring Stack Architecture
 
 > **Note:** Deep InfluxDB/Grafana knowledge lives in `docs/monitoring/` (`influxdb-grafana-specialist.md` and `grafana-role-best-practices.md`). Consult these when working on dashboards, queries, or monitoring issues, and update them when new troubleshooting techniques or best practices emerge. An `ansible-lint` skill is available in `.agents/skills/`.
