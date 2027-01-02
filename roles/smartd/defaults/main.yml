@@ -33,9 +33,12 @@ smartd_service_name: smartmontools
 # schedule this host ran before the by-id migration.
 smartd_test_schedule: "(L/../../6/01|S/../.././02)"
 
-# Skip checks while a disk is in standby (do not spin up HDDs), wake it for
-# every 15th skipped check, and do not log each skipped check.
-smartd_nocheck: "standby,15,q"
+# Skip checks while a disk is in standby (do not spin up HDDs) and do not log
+# each skipped check. No MAX here: waking a disk with a SMART ioctl leaves it
+# in IDLE_B without changing block I/O counters, so hd-idle never re-arms and
+# the disk never returns to STANDBY. smartd still checks a disk whenever it is
+# naturally awake, and runs any test missed while it was asleep.
+smartd_nocheck: "standby,q"
 
 smartd_mail_recipients: []
 smartd_mail_frequency: diminishing
