@@ -1,2 +1,12 @@
 nebula_sync_container_name: "nebula-sync"
 nebula_sync_network_name: "nebula_sync_network"
+# The Healthchecks webhook must not resolve healthchecks.<domain> through
+# Pi-hole while the sync is reconfiguring it: a DNS timeout falls through to
+# public DNS and the public endpoint answers POST with 405. Talk to the
+# Healthchecks container over a shared Docker network instead, keeping the
+# public hostname as the Host header (Django rejects unknown Host values with
+# 400). The healthchecks role adds that hostname as a network alias.
+nebula_sync_healthchecks_hostname: "healthchecks.{{ site_url }}"
+nebula_sync_healthchecks_port: 8000
+nebula_sync_healthchecks_network_name: "healthchecks_network"
+nebula_sync_healthchecks_ping_id: "0d58dcdf-020e-439a-a870-3cb917b4fb91"

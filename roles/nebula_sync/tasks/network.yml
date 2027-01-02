@@ -5,3 +5,7 @@
     connected:
       - "{{ swag_container_name }}"
     appends: true  # not necessary
+
+- name: Ensure the Healthchecks network exists
+  community.docker.docker_network:
+    name: "{{ nebula_sync_healthchecks_network_name }}"

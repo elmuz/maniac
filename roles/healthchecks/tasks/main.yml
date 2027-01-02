@@ -18,6 +18,8 @@
     pull: true
     networks:
       - name: "{{ healthchecks_network_name }}"
+        aliases:
+          - "{{ healthchecks_subdomain }}.{{ site_url }}"
     state: started
     env:
       PUID: "{{ guid }}"
