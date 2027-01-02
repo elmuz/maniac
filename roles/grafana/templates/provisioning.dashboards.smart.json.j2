@@ -248,7 +248,7 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "time_series",
-          "rawSql": "SELECT time, CONCAT_WS(' · ', model, serial_no) AS device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Temperature_Celsius' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
+          "rawSql": "SELECT time, device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Temperature_Celsius' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
           "refId": "A"
         }
       ],
@@ -324,7 +324,7 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "time_series",
-          "rawSql": "SELECT time, CONCAT_WS(' · ', model, serial_no) AS device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Temperature_Celsius' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
+          "rawSql": "SELECT time, device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Temperature_Celsius' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
           "refId": "A"
         }
       ],
@@ -345,7 +345,7 @@
         "type": "influxdb",
         "uid": "${DS_INFLUXDB}"
       },
-      "description": "Percentage of time each disk was active (not spun down). Computed as: (actual temperature data points / expected data points for selected time range) × 100. Gaps in the Temperature History panel below indicate idle/spun-down periods.",
+      "description": "Percentage of polls where each disk was active (not in STANDBY/SLEEP). Uses smart_device power state, which is recorded on every 5-minute poll even while a disk sleeps, so disks that stayed idle still appear at 0%.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -393,7 +393,7 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "time_series",
-          "rawSql": "SELECT time, CONCAT_WS(' · ', model, serial_no) AS device, ROUND(COUNT(*) OVER (PARTITION BY model, serial_no) * 1000000.0 / ($__to - $__from)) AS pct FROM smart_attribute WHERE host = '$server' AND name = 'Temperature_Celsius' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
+          "rawSql": "SELECT $__timeTo() AS time, device, ROUND(SUM(CASE WHEN power IN ('STANDBY', 'SLEEP') THEN 0 ELSE 1 END) * 100.0 / COUNT(*)) AS pct FROM smart_device WHERE host = '$server' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() GROUP BY device ORDER BY device",
           "refId": "A"
         }
       ],
@@ -473,7 +473,7 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "table",
-          "rawSql": "SELECT CONCAT_WS(' · ', model, serial_no) AS device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Power_On_Hours' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
+          "rawSql": "SELECT device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Power_On_Hours' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
           "refId": "A"
         }
       ],
@@ -547,7 +547,7 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "table",
-          "rawSql": "SELECT CONCAT_WS(' · ', model, serial_no) AS device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Power_Cycle_Count' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
+          "rawSql": "SELECT device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Power_Cycle_Count' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
           "refId": "A"
         }
       ],
@@ -638,7 +638,7 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "time_series",
-          "rawSql": "SELECT time, CONCAT_WS(' · ', model, serial_no) AS device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Reallocated_Event_Count' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
+          "rawSql": "SELECT time, device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Reallocated_Event_Count' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
           "refId": "A"
         }
       ],
@@ -708,7 +708,7 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "time_series",
-          "rawSql": "SELECT time, CONCAT_WS(' · ', model, serial_no) AS device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Reported_Uncorrect' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
+          "rawSql": "SELECT time, device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Reported_Uncorrect' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
           "refId": "A"
         }
       ],
@@ -806,7 +806,7 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "time_series",
-          "rawSql": "SELECT time, CONCAT_WS(' · ', model, serial_no) AS device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Reallocated_Sector_Ct' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
+          "rawSql": "SELECT time, device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Reallocated_Sector_Ct' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
           "refId": "A"
         }
       ],
@@ -904,7 +904,7 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "time_series",
-          "rawSql": "SELECT time, CONCAT_WS(' · ', model, serial_no) AS device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Current_Pending_Sector' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
+          "rawSql": "SELECT time, device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Current_Pending_Sector' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
           "refId": "A"
         }
       ],
@@ -1002,7 +1002,7 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "time_series",
-          "rawSql": "SELECT time, CONCAT_WS(' · ', model, serial_no) AS device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Offline_Uncorrectable' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
+          "rawSql": "SELECT time, device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'Offline_Uncorrectable' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
           "refId": "A"
         }
       ],
@@ -1100,7 +1100,7 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "time_series",
-          "rawSql": "SELECT time, CONCAT_WS(' · ', model, serial_no) AS device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'UDMA_CRC_Error_Count' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
+          "rawSql": "SELECT time, device, raw_value FROM smart_attribute WHERE host = '$server' AND name = 'UDMA_CRC_Error_Count' AND serial_no IN (${serial:sqlstring}) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
           "refId": "A"
         }
       ],
@@ -1191,11 +1191,11 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "time_series",
-          "rawSql": "SELECT time, '{{ system_ssd.model }} · {{ system_ssd.serial }}' AS device, COALESCE(percent_lifetime_remain, 100.0 - percentage_used) AS life_remaining FROM smart_device WHERE host = '$server' AND serial_no = '{{ system_ssd.serial }}' AND (percent_lifetime_remain IS NOT NULL OR percentage_used IS NOT NULL) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
+          "rawSql": "SELECT time, '{{ system_label }}' AS device, COALESCE(percent_lifetime_remain, 100.0 - percentage_used) AS life_remaining FROM smart_device WHERE host = '$server' AND serial_no = '{{ system_ssd.serial }}' AND (percent_lifetime_remain IS NOT NULL OR percentage_used IS NOT NULL) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
           "refId": "A"
         }
       ],
-      "title": "SSD Life Remaining ({{ system_ssd.model }} · {{ system_ssd.serial }})",
+      "title": "SSD Life Remaining ({{ system_label }})",
       "transformations": [
         {
           "id": "renameByRegex",
@@ -1269,11 +1269,11 @@
             "uid": "${DS_INFLUXDB}"
           },
           "format": "time_series",
-          "rawSql": "SELECT time, '{{ cache_disk.model }} · {{ cache_disk.serial }}' AS device, COALESCE(percent_lifetime_remain, 100.0 - percentage_used) AS life_remaining FROM smart_device WHERE host = '$server' AND serial_no = '{{ cache_disk.serial }}' AND (percent_lifetime_remain IS NOT NULL OR percentage_used IS NOT NULL) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
+          "rawSql": "SELECT time, '{{ cache_label }}' AS device, COALESCE(percent_lifetime_remain, 100.0 - percentage_used) AS life_remaining FROM smart_device WHERE host = '$server' AND serial_no = '{{ cache_disk.serial }}' AND (percent_lifetime_remain IS NOT NULL OR percentage_used IS NOT NULL) AND time >= $__timeFrom() AND time <= $__timeTo() ORDER BY time",
           "refId": "A"
         }
       ],
-      "title": "NVMe Life Remaining ({{ cache_disk.model }} · {{ cache_disk.serial }})",
+      "title": "NVMe Life Remaining ({{ cache_label }})",
       "transformations": [
         {
           "id": "renameByRegex",
